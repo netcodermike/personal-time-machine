@@ -32,7 +32,7 @@ class History:
     def load(self, revision):
         if not revision or any(c not in '0123456789abcdef-' for c in revision):
             raise ValueError('Invalid revision')
-        return json.loads((self.store / 'snapshots' / (revision + '.json')).read_text())
+        return json.loads((self.store / 'snapshots' / (revision + '.json')).read_text(encoding='utf-8'))
 
     def snapshot(self, label=''):
         files = {}
@@ -64,18 +64,53 @@ class History:
             except UnicodeDecodeError: out.append('Binary file changed\n')
         return '\n'.join(out)
 
+    def object_path(self, digest):
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Invalid object hash')
+        return self.store / 'objects' / digest
+
+    def verify(self, revision):
+        files = self.load(revision)['files']
+        digests = set(files.values())
+        for digest in sorted(digests):
+            with self.object_path(digest).open('rb') as stream:
+                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+            if actual != digest:
+                raise ValueError(f'Corrupted object {digest}')
+        return {'revision': revision, 'files': len(files), 'unique_objects': len(digests)}
+
     def restore(self, revision, destination):
-        dest = Path(destination).resolve()
-        # Restores never overwrite an existing directory, including the source.
-        dest.mkdir(parents=True, exist_ok=False)
-        for name, digest in self.load(revision)['files'].items():
-            path = dest / name
-            if not path.resolve().is_relative_to(dest): raise ValueError('Unsafe stored path')
-            if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                raise ValueError('Invalid object hash')
-            data = (self.store / 'objects' / digest).read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest: raise ValueError('Corrupted object')
-            atomic(path, data)
+        requested = Path(destination).absolute()
+        dest = requested.parent.resolve() / requested.name
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(dest)
+        files = self.load(revision)['files']
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.time-machine-restore-', dir=dest.parent) as temp:
+            staged = Path(temp).resolve() / 'snapshot'
+            staged.mkdir()
+            for name, digest in files.items():
+                relative = Path(name)
+                path = (staged / relative).resolve()
+                if relative.is_absolute() or path == staged or not path.is_relative_to(staged):
+                    raise ValueError('Unsafe stored path')
+                data = self.object_path(digest).read_bytes()
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError(f'Corrupted object {digest}')
+                atomic(path, data)
+            if os.name == 'nt':
+                staged.rename(dest)
+            else:
+                # Reserve the name exclusively before installing the staged directory.
+                dest.mkdir(exist_ok=False)
+                try:
+                    staged.replace(dest)
+                except OSError:
+                    try:
+                        dest.rmdir()
+                    except OSError:
+                        pass
+                    raise
 
     def serve(self, port):
         history = self
@@ -83,9 +118,9 @@ class History:
             def do_GET(self):
                 rows = []
                 for path in history.snapshots():
-                    item = json.loads(path.read_text())
-                    rows.append('<li><strong>'+html.escape(item['label'] or 'Untitled')+'</strong><br><code>'+item['id']+'</code> · '+str(len(item['files']))+' files</li>')
-                body = ('<!doctype html><meta charset="utf-8"><title>Time Machine</title><style>body{background:#101827;color:#e5eefb;font:18px system-ui;max-width:900px;margin:60px auto}li{border-left:3px solid #5eead4;padding:20px;margin:20px}code{font-size:14px}</style><h1>Folder time machine</h1><p>'+html.escape(str(history.root))+'</p><ol>'+''.join(rows)+'</ol>').encode()
+                    item = json.loads(path.read_text(encoding='utf-8'))
+                    rows.append('<li><strong>'+html.escape(item['label'] or 'Untitled')+'</strong><br><code>'+html.escape(item['id'])+'</code> · '+str(len(item['files']))+' files</li>')
+                body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Time Machine</title><style>body{background:#101827;color:#e5eefb;font:18px system-ui;max-width:900px;margin:60px auto;padding:0 20px;overflow-wrap:anywhere}li{border-left:3px solid #5eead4;padding:20px;margin:20px}code{font-size:14px}</style><h1>Folder time machine</h1><p>'+html.escape(history.root.name or 'Snapshot folder')+'</p><ol>'+''.join(rows)+'</ol>').encode()
                 self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write(body)
         print(f'Timeline: http://127.0.0.1:{port}')
         HTTPServer(('127.0.0.1',port),Handler).serve_forever()
@@ -97,6 +132,7 @@ def main():
     sub.add_parser('list')
     d=sub.add_parser('diff'); d.add_argument('older'); d.add_argument('newer')
     r=sub.add_parser('restore'); r.add_argument('revision'); r.add_argument('destination')
+    v=sub.add_parser('verify'); v.add_argument('revision')
     w=sub.add_parser('serve'); w.add_argument('--port',type=int,default=8080)
     a=p.parse_args(); h=History(a.folder)
     if a.command=='snapshot': print(h.snapshot(a.label))
@@ -104,5 +140,6 @@ def main():
         for s in h.snapshots(): print(s.stem, json.loads(s.read_text())['label'])
     elif a.command=='diff': print(h.diff(a.older,a.newer))
     elif a.command=='restore': h.restore(a.revision,a.destination)
+    elif a.command=='verify': print(json.dumps(h.verify(a.revision)))
     else: h.serve(a.port)
 if __name__=='__main__': main()

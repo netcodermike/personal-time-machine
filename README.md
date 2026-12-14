@@ -27,6 +27,7 @@ cd personal-time-machine
 python timemachine.py /path/to/folder snapshot --label "Before refactor"
 python timemachine.py /path/to/folder list
 python timemachine.py /path/to/folder diff OLDER_ID NEWER_ID
+python timemachine.py /path/to/folder verify REVISION_ID
 python timemachine.py /path/to/folder restore REVISION_ID /path/to/new-folder
 python timemachine.py /path/to/folder serve --port 8080
 ```

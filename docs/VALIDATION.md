@@ -19,3 +19,7 @@ Verified source commit: `8d64118da10107fb65afaa77c753825d9de4c8f3`.
 Python unit tests for snapshots, deduplication, diffs, and safe restore.
 
 This record may be committed after the linked source-validation run; the linked SHA identifies exactly what was checked. Native GUI/hardware acceptance remains manual as described in README.md.
+
+## Restore integrity regression
+
+The suite verifies a synthetic snapshot with duplicate contents, detects a corrupted object, and confirms that a failed verification or an unknown revision leaves no restore destination. The `verify` command checks stored hashes without writing files. An interrupted restore stages its work beside the destination before publishing the folder.
